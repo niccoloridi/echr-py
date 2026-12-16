@@ -351,3 +351,20 @@ def test_an_authority_row_and_its_french_twin_select_one_judgment():
         "001-145546",
         "001-72688",
     ]
+
+
+def test_reports_judgment_requires_matching_title_and_date():
+    goodwin = _catalog_case(
+        "001-57974", "ECLI:CE:ECHR:1996:0327JUD001748890",
+        "CASE OF GOODWIN v. THE UNITED KINGDOM", ["17488/90"], "1996-03-27", "GBR",
+    )
+    html = (
+        "<p>1. See the Goodwin v. the United Kingdom judgment of 27 March 1996, Reports 1996-II.</p>"
+        "<p>2. See the Goodwin v. the United Kingdom judgment of 28 March 1996, Reports 1996-II.</p>"
+        "<p>3. See the Supreme Court judgment of 27 March 1996, Reports 1996-II.</p>"
+        "<p>4. See its Commission decision of 27 March 1996.</p>"
+    )
+    resolved = [r for r in _resolve(html, [goodwin]) if r.target]
+    assert len(resolved) == 1
+    assert resolved[0].target.itemid == goodwin.itemid
+    assert "Goodwin v. the United Kingdom judgment of 27 March 1996" in resolved[0].mention.raw_ref

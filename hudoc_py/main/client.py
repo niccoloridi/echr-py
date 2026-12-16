@@ -4,7 +4,7 @@ The client deliberately provides:
 
 * No domain-specific defaults: callers pass a query via :func:`build_search_query`.
 * Iterator/paginated interface in addition to one-shot fetch.
-* Retries with exponential backoff (shared with the downloader).
+* Retries with exponential backoff.
 * Returns raw column dicts; mapping to :class:`hudoc_py.models.case.Case` is
   done one layer up by the sync/async facade.
 """
@@ -20,6 +20,7 @@ from typing import Any
 import aiohttp
 
 from .. import config
+from ..utils.downloads import search_json
 from .dsl import Q, as_query_string
 from .queries import METADATA_SELECT_FIELDS, build_search_query
 
@@ -30,6 +31,7 @@ HUDOC_MAX_RESULTS_PER_QUERY = 10_000
 
 class HudocResultWindowError(RuntimeError):
     """A complete HUDOC query cannot be partitioned without losing rows."""
+
 
 def user_agent() -> str:
     """Identify the package and its version to the server, with the project URL as contact."""
@@ -87,37 +89,14 @@ class AsyncHudocClient:
 
     async def _request(self, params: dict[str, Any]) -> dict[str, Any]:
         """GET the search endpoint with retries; return the full JSON envelope."""
-        session = self._require_session()
-
-        for attempt in range(1, self.max_retries + 1):
-            try:
-                async with session.get(config.HUDOC_SEARCH_URL, params=params) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        if "resultcount" in data:
-                            self.last_result_count = int(data["resultcount"])
-                        return data
-                    if resp.status in config.HUDOC_TRANSIENT_STATUSES and attempt < self.max_retries:
-                        wait = self.rate_limit_seconds * (2 ** (attempt - 1))
-                        logger.warning(
-                            "HUDOC %s on attempt %d/%d (offset %s); backing off %.1fs",
-                            resp.status, attempt, self.max_retries,
-                            params.get("start"), wait,
-                        )
-                        await asyncio.sleep(wait)
-                        continue
-                    body = await resp.text()
-                    raise RuntimeError(
-                        f"HUDOC search failed: status={resp.status} body={body[:200]!r}"
-                    )
-            except aiohttp.ClientError as exc:
-                if attempt == self.max_retries:
-                    raise
-                wait = self.rate_limit_seconds * (2 ** (attempt - 1))
-                logger.warning("Network error %s; retrying in %.1fs", exc, wait)
-                await asyncio.sleep(wait)
-
-        return {}
+        data = await search_json(
+            self._require_session(), config.HUDOC_SEARCH_URL, params,
+            service="HUDOC", max_retries=self.max_retries,
+            rate_limit_seconds=self.rate_limit_seconds,
+        )
+        if "resultcount" in data:
+            self.last_result_count = int(data["resultcount"])
+        return data
 
     async def _fetch_page(
         self,

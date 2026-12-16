@@ -12,7 +12,7 @@ from pathlib import Path
 import aiohttp
 
 from .. import config
-from ..utils.downloads import ResponseTooLargeError, read_limited, read_text_limited
+from ..utils.downloads import fetch_response
 
 logger = logging.getLogger(__name__)
 
@@ -56,31 +56,11 @@ async def fetch_exec_document_html(
     human-readable ``execidentifier`` – the HUDOC-EXEC conversion endpoint
     silently returns 204 No Content for the latter.
     """
-    url = _doc_url(content_store_id)
-    doc_id = content_store_id  # internal alias for log messages
-    for attempt in range(1, max_retries + 1):
-        try:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                if resp.status == 200:
-                    html = await read_text_limited(resp, max_bytes=config.HUDOC_MAX_HTML_BYTES)
-                    if not html.strip():
-                        logger.warning("Empty HTML for %s", doc_id)
-                        return None
-                    return html
-                if resp.status == 204:
-                    logger.info("No content (204) for %s", doc_id)
-                    return None
-                if resp.status in config.HUDOC_TRANSIENT_STATUSES and attempt < max_retries:
-                    await asyncio.sleep(1.0 * attempt)
-                    continue
-                logger.error("Failed %s: status %d", doc_id, resp.status)
-                return None
-        except (aiohttp.ClientError, ResponseTooLargeError) as exc:
-            if attempt == max_retries:
-                logger.error("Exception fetching %s: %s", doc_id, exc)
-                return None
-            await asyncio.sleep(1.0 * attempt)
-    return None
+    response = await fetch_response(
+        session, _doc_url(content_store_id), content_store_id,
+        label="HTML", binary=False, timeout=30, max_retries=max_retries,
+    )
+    return response.payload if isinstance(response.payload, str) else None
 
 
 async def fetch_exec_document_docx(
@@ -93,30 +73,11 @@ async def fetch_exec_document_docx(
 
     Same store-UUID caveat as :func:`fetch_exec_document_html`.
     """
-    url = _docx_url(content_store_id)
-    for attempt in range(1, max_retries + 1):
-        try:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=60)) as resp:
-                if resp.status == 200:
-                    data = await read_limited(resp, max_bytes=config.HUDOC_MAX_BINARY_BYTES)
-                    if not data:
-                        logger.warning("Empty DOCX for %s", content_store_id)
-                        return None
-                    return data
-                if resp.status == 204:
-                    logger.info("No content (204) for %s", content_store_id)
-                    return None
-                if resp.status in config.HUDOC_TRANSIENT_STATUSES and attempt < max_retries:
-                    await asyncio.sleep(1.0 * attempt)
-                    continue
-                logger.error("Failed DOCX %s: status %d", content_store_id, resp.status)
-                return None
-        except (aiohttp.ClientError, ResponseTooLargeError) as exc:
-            if attempt == max_retries:
-                logger.error("Exception fetching DOCX %s: %s", content_store_id, exc)
-                return None
-            await asyncio.sleep(1.0 * attempt)
-    return None
+    response = await fetch_response(
+        session, _docx_url(content_store_id), content_store_id,
+        label="DOCX", binary=True, timeout=60, max_retries=max_retries,
+    )
+    return response.payload if isinstance(response.payload, bytes) else None
 
 
 class AsyncExecDocumentDownloader:

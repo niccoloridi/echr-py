@@ -9,15 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from dataclasses import replace
 from pathlib import Path
-from typing import Literal
 
 import aiohttp
 
 from .. import config
-from ..utils.downloads import ResponseTooLargeError, read_limited, read_text_limited
+from ..utils.downloads import DownloadResponse
+from ..utils.downloads import fetch_response as _fetch_response
 
 logger = logging.getLogger(__name__)
 
@@ -46,107 +45,6 @@ def _docx_url(itemid: str) -> str:
     # The ECHR conversion endpoint 404s without a `filename` query param
     # (verified live); the value itself is only used for the download name.
     return f"{config.HUDOC_DOCX_URL}?library=ECHR&id={itemid}&filename={itemid}.docx"
-
-
-@dataclass(frozen=True)
-class DownloadResponse:
-    """Network/derivation outcome retained for acquisition manifests."""
-
-    status: Literal["downloaded", "derived", "missing", "error"]
-    url: str | None
-    payload: str | bytes | None = None
-    http_status: int | None = None
-    content_type: str | None = None
-    attempts: int = 0
-    retrieved_at: datetime | None = None
-    error: str | None = None
-
-
-async def _fetch_response(
-    session: aiohttp.ClientSession,
-    url: str,
-    itemid: str,
-    *,
-    label: str,
-    binary: bool,
-    timeout: int,
-    max_retries: int,
-) -> DownloadResponse:
-    for attempt in range(1, max_retries + 1):
-        retrieved_at = datetime.now(UTC)
-        try:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
-                content_type = getattr(resp, "headers", {}).get("Content-Type")
-                if resp.status == 200:
-                    payload: str | bytes = (
-                        await read_limited(resp, max_bytes=config.HUDOC_MAX_BINARY_BYTES)
-                        if binary
-                        else await read_text_limited(resp, max_bytes=config.HUDOC_MAX_HTML_BYTES)
-                    )
-                    if not payload or (isinstance(payload, str) and not payload.strip()):
-                        return DownloadResponse(
-                            status="missing",
-                            url=url,
-                            http_status=resp.status,
-                            content_type=content_type,
-                            attempts=attempt,
-                            retrieved_at=retrieved_at,
-                            error="empty_response_body",
-                        )
-                    return DownloadResponse(
-                        status="downloaded",
-                        url=url,
-                        payload=payload,
-                        http_status=resp.status,
-                        content_type=content_type,
-                        attempts=attempt,
-                        retrieved_at=retrieved_at,
-                    )
-                if resp.status == 204:
-                    return DownloadResponse(
-                        status="missing",
-                        url=url,
-                        http_status=resp.status,
-                        content_type=content_type,
-                        attempts=attempt,
-                        retrieved_at=retrieved_at,
-                        error="no_content",
-                    )
-                if resp.status in config.HUDOC_TRANSIENT_STATUSES and attempt < max_retries:
-                    await asyncio.sleep(1.0 * attempt)
-                    continue
-                logger.error("Failed %s %s: status %d", label, itemid, resp.status)
-                return DownloadResponse(
-                    status="error",
-                    url=url,
-                    http_status=resp.status,
-                    content_type=content_type,
-                    attempts=attempt,
-                    retrieved_at=retrieved_at,
-                    error=f"http_status_{resp.status}",
-                )
-        except ResponseTooLargeError as exc:
-            logger.error("Oversize %s %s: %s", label, itemid, exc)
-            return DownloadResponse(
-                status="error",
-                url=url,
-                attempts=attempt,
-                retrieved_at=retrieved_at,
-                error=f"ResponseTooLarge: {exc}",
-            )
-        except aiohttp.ClientError as exc:
-            if attempt < max_retries:
-                await asyncio.sleep(1.0 * attempt)
-                continue
-            logger.error("Exception fetching %s %s: %s", label, itemid, exc)
-            return DownloadResponse(
-                status="error",
-                url=url,
-                attempts=attempt,
-                retrieved_at=retrieved_at,
-                error=f"{type(exc).__name__}: {exc}",
-            )
-    raise AssertionError("retry loop exited unexpectedly")
 
 
 async def fetch_document_html_response(

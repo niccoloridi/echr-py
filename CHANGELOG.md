@@ -3,6 +3,22 @@
 All notable user-facing changes are recorded here. The project follows
 semantic versioning during its alpha series.
 
+## 0.2.7 – 2026-12-16
+
+### Fixed
+
+- Cloudflare challenges now allow 5 and 10 seconds for recovery between
+  attempts. The client respects `Retry-After` and stops when the server
+  asks for more than a minute.
+
+- HUDOC and HUDOC-EXEC reject Cloudflare challenge pages even when the
+  server returns HTTP 200. The client retries temporary failures within
+  its existing three-attempt limit and keeps challenge HTML out of cached
+  judgments, DOCX files and PDFs.
+- HUDOC-EXEC counts now use the same retry policy as search pages and raise
+  on persistent failures, preventing a failed request from reporting zero
+  matches. Searches and downloads release responses before waiting to retry.
+
 ## 0.2.6 – 2026-10-29
 
 ### Added

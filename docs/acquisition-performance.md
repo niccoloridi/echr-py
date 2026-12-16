@@ -63,11 +63,20 @@ Its measured rate is a demonstration, not a service-level guarantee.
 
 ## Retries, backoff and identification
 
-Every request carries the User-Agent `echr-py/<version>
-(+https://github.com/niccoloridi/echr-py)`. Metadata searches make at most
-`HUDOC_MAX_RETRIES` (3) attempts, waiting `HUDOC_RATE_LIMIT_SECONDS` × 2^(n−1)
-(0.5 s, then 1 s) between them; document downloads wait 1 s × attempt. HTTP 403,
-429, 500, 502, 503 and 504 are retried within that bound (403 is the Cloudflare
-challenge page that HUDOC's edge intermittently returns); any other status, or a
-status that persists through every attempt, is recorded as a typed failure and
-never retried without limit or silently dropped.
+HUDOC and HUDOC-EXEC searches, counts and downloads make at most three
+attempts by default for HTTP 403, 429, 500, 502, 503 and 504. For a 403 or a
+recognised challenge, the client waits 5 seconds and then 10 seconds.
+For other temporary failures, searches wait 0.5 seconds and then 1 second.
+Downloads wait 1 second and then 2 seconds. A longer `Retry-After` from the
+server takes precedence. If the server requests more than 60 seconds, the
+client ends the request so the run can resume later.
+Each request identifies the installed version of `echr-py`.
+
+Persistent errors raise an exception on searches and counts. A failed
+document download returns no content. The HUDOC acquisition manifest records
+the failure, HTTP status and attempt count. A recognised challenge page is
+rejected even if the HTTP status is 200.
+
+If the challenge persists, pause the run and retry later with fewer workers.
+For [citation location](citation-occurrences.md), cached HTML and a local
+metadata catalogue let you work offline while HUDOC is unavailable.

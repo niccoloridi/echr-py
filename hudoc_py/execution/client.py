@@ -7,17 +7,15 @@ preserved.
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
 import aiohttp
 
 from .. import config
+from ..utils.downloads import search_json
 from .collections import CASE_SELECT_FIELDS, DOC_SELECT_FIELDS, EXEC_RANKING_MODEL_ID
 from .queries import build_exec_query
-
-logger = logging.getLogger(__name__)
 
 SEARCH_HEADERS = {
     "Accept": "application/json",
@@ -82,37 +80,15 @@ class AsyncHudocExecClient:
             "length": length,
             "rankingModelId": EXEC_RANKING_MODEL_ID,
         }
-        session = self._require_session()
-        for attempt in range(1, self.max_retries + 1):
-            try:
-                async with session.get(config.HUDOC_EXEC_SEARCH_URL, params=params) as resp:
-                    if resp.status == 200 and "json" in (resp.content_type or ""):
-                        data = await resp.json()
-                        results = data.get("results", []) or []
-                        return [r["columns"] for r in results if "columns" in r]
-                    if resp.status in config.HUDOC_TRANSIENT_STATUSES and attempt < self.max_retries:
-                        wait = self.rate_limit_seconds * (2 ** (attempt - 1))
-                        logger.warning(
-                            "HUDOC-EXEC %s on attempt %d/%d (offset %d); waiting %.1fs",
-                            resp.status,
-                            attempt,
-                            self.max_retries,
-                            start,
-                            wait,
-                        )
-                        await asyncio.sleep(wait)
-                        continue
-                    body = await resp.text()
-                    raise RuntimeError(
-                        f"HUDOC-EXEC search failed: status={resp.status} body={body[:200]!r}"
-                    )
-            except aiohttp.ClientError as exc:
-                if attempt == self.max_retries:
-                    raise
-                wait = self.rate_limit_seconds * (2 ** (attempt - 1))
-                logger.warning("Network error %s; retrying in %.1fs", exc, wait)
-                await asyncio.sleep(wait)
-        return []
+        data = await self._request(params)
+        return [r["columns"] for r in data.get("results") or [] if "columns" in r]
+
+    async def _request(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await search_json(
+            self._require_session(), config.HUDOC_EXEC_SEARCH_URL, params,
+            service="HUDOC-EXEC", max_retries=self.max_retries,
+            rate_limit_seconds=self.rate_limit_seconds,
+        )
 
     async def count(self, query: str) -> int:
         """Return the result count for a query without fetching rows."""
@@ -124,12 +100,8 @@ class AsyncHudocExecClient:
             "length": 0,
             "rankingModelId": EXEC_RANKING_MODEL_ID,
         }
-        session = self._require_session()
-        async with session.get(config.HUDOC_EXEC_SEARCH_URL, params=params) as resp:
-            if resp.status == 200 and "json" in (resp.content_type or ""):
-                data = await resp.json()
-                return int(data.get("resultcount", 0))
-        return 0
+        data = await self._request(params)
+        return int(data["resultcount"])
 
     async def iter_results(
         self,

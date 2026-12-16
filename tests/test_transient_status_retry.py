@@ -115,3 +115,116 @@ def test_downloader_records_persistent_403_as_typed_error(monkeypatch):
 
 async def _no_sleep(_seconds):
     return None
+
+
+@pytest.mark.parametrize("status", [403, 429, 503])
+async def test_exec_search_and_count_never_return_empty_on_failure(status):
+    from hudoc_py.execution.client import AsyncHudocExecClient
+
+    client = AsyncHudocExecClient(rate_limit_seconds=0.0, max_retries=2)
+    session = _Session([_Response(status, body=CHALLENGE)])
+    client.session = session
+    with pytest.raises(RuntimeError, match=f"status={status}"):
+        await client.count("x")
+    with pytest.raises(RuntimeError, match=f"status={status}"):
+        await client._fetch_page(query="x", start=0, length=1, select="execidentifier")
+    assert session.calls == 4
+
+
+async def test_exec_count_retries_then_returns_real_count():
+    from hudoc_py.execution.client import AsyncHudocExecClient
+
+    client = AsyncHudocExecClient(rate_limit_seconds=0.0)
+    client.session = _Session([_Response(403), _Response(200, data={"resultcount": 7})])
+    assert await client.count("x") == 7
+
+
+async def test_search_rejects_challenge_with_success_status(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    client = AsyncHudocClient()
+    client.session = _Session([_Response(200, body=CHALLENGE)])
+    with pytest.raises(RuntimeError, match="Cloudflare challenge"):
+        await client.count(query="x")
+    assert client.session.calls == 3
+    assert [c.args for c in sleep.await_args_list] == [(5.0,), (10.0,)]
+
+
+async def test_permanent_client_error_is_not_retried():
+    client = AsyncHudocClient(rate_limit_seconds=0.0)
+    client.session = _Session([_Response(400)])
+    with pytest.raises(RuntimeError, match="status=400"):
+        await client.count(query="x")
+    assert client.session.calls == 1
+
+
+async def test_interstitial_never_reaches_html_text_or_docx_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    session = _Session([_Response(200, body="<title>Attention Required! | Cloudflare</title>")])
+    batch = downloader.AsyncDocumentDownloader(tmp_path, save_docx=True)
+    assert not await batch.fetch_and_save(session, "001-1")
+    assert not list(tmp_path.glob("*/*"))
+    for fmt in ("html", "docx"):
+        outcome = batch.last_outcomes["001-1"][fmt]
+        assert outcome.status == "error"
+        assert outcome.error == "cloudflare_challenge"
+        assert outcome.attempts == 3
+        assert outcome.payload is None
+
+
+async def test_exec_downloads_reject_challenge_header_and_retry(monkeypatch):
+    from hudoc_py.execution.downloader import fetch_exec_document_docx, fetch_exec_document_html
+    from hudoc_py.execution.raw_download import fetch_exec_document_pdf
+
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    challenge = _Response(200, body="<html>Verify your identity</html>")
+    challenge.headers["cf-mitigated"] = "challenge"
+    for fetch, payload in [
+        (fetch_exec_document_html, "<p>Judgment</p>"),
+        (fetch_exec_document_docx, b"PK\x03\x04"),
+        (fetch_exec_document_pdf, b"%PDF-1.7" + b"x" * 30),
+    ]:
+        body = payload if isinstance(payload, str) else payload.decode()
+        session = _Session([challenge, _Response(200, body=body)])
+        assert await fetch(session, "store-id") == payload
+        assert session.calls == 2
+
+
+async def test_cloudflare_retry_after_overrides_short_backoff(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    blocked = _Response(403, body=CHALLENGE)
+    blocked.headers["Retry-After"] = "18"
+    client = AsyncHudocClient()
+    client.session = _Session([blocked, _Response(200, data={"resultcount": 2})])
+    assert await client.count(query="x") == 2
+    sleep.assert_awaited_once_with(18.0)
+
+
+async def test_long_retry_after_stops_download_instead_of_retrying_early():
+    blocked = _Response(403, body=CHALLENGE)
+    blocked.headers["Retry-After"] = "120"
+    session = _Session([blocked])
+    response = await downloader.fetch_document_html_response(session, "001-1")
+    assert response.http_status == 403
+    assert response.status == "error"
+    assert session.calls == 1
+
+
+async def test_http_date_retry_after_and_malformed_value():
+    from datetime import UTC, datetime, timedelta
+    from email.utils import format_datetime
+
+    from hudoc_py.utils.downloads import retry_delay
+
+    blocked = _Response(429)
+    blocked.headers["Retry-After"] = format_datetime(
+        datetime.now(UTC) + timedelta(seconds=40), usegmt=True
+    )
+    assert 35 < retry_delay(blocked, 1, 0.5, False) <= 40
+    blocked.headers["Retry-After"] = "not a date"
+    assert retry_delay(blocked, 1, 0.5, False) == 0.5

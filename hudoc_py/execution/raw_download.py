@@ -10,7 +10,7 @@ from typing import Any
 import aiohttp
 
 from .. import config
-from ..utils.downloads import ResponseTooLargeError, read_limited
+from ..utils.downloads import fetch_response
 from ..utils.jsonl import append_jsonl, load_processed_ids
 from .downloader import download_headers
 
@@ -28,32 +28,12 @@ async def fetch_exec_document_pdf(
     max_retries: int = config.HUDOC_MAX_RETRIES,
 ) -> bytes | None:
     """Fetch PDF bytes by ``execcontentstoreid`` (never ``execidentifier``)."""
-    for attempt in range(1, max_retries + 1):
-        try:
-            async with session.get(
-                _pdf_url(content_store_id), timeout=aiohttp.ClientTimeout(total=90)
-            ) as response:
-                if response.status == 200:
-                    data = await read_limited(
-                        response, max_bytes=config.HUDOC_MAX_BINARY_BYTES
-                    )
-                    if len(data) < 20:
-                        logger.warning("Empty PDF for %s", content_store_id)
-                        return None
-                    return data
-                if response.status == 204:
-                    return None
-                if response.status in config.HUDOC_TRANSIENT_STATUSES and attempt < max_retries:
-                    await asyncio.sleep(float(attempt))
-                    continue
-                logger.error("Failed PDF %s: status %d", content_store_id, response.status)
-                return None
-        except (TimeoutError, aiohttp.ClientError, ResponseTooLargeError) as exc:
-            if attempt == max_retries:
-                logger.error("Exception fetching PDF %s: %s", content_store_id, exc)
-                return None
-            await asyncio.sleep(float(attempt))
-    return None
+    response = await fetch_response(
+        session, _pdf_url(content_store_id), content_store_id,
+        label="PDF", binary=True, timeout=90, max_retries=max_retries,
+    )
+    data = response.payload
+    return data if isinstance(data, bytes) and len(data) >= 20 else None
 
 
 def _field(item: Any, *names: str) -> Any:
