@@ -10,7 +10,7 @@ from typing import Any
 import aiohttp
 
 from .. import config
-from ..utils.downloads import fetch_response
+from ..utils.downloads import fetch_response, hudoc_session
 from ..utils.jsonl import append_jsonl, load_processed_ids
 from .downloader import download_headers
 
@@ -83,7 +83,7 @@ class AsyncExecRawDownloader:
         stats = {"total": len(documents), "downloaded": 0, "skipped": 0, "failed": 0}
         sem = asyncio.Semaphore(max(1, concurrency))
 
-        async with aiohttp.ClientSession(headers=download_headers()) as session:
+        async with hudoc_session(headers=download_headers()) as session:
 
             async def one(item: Any) -> None:
                 identifier = str(_field(item, "execidentifier", "itemid", "id") or "")

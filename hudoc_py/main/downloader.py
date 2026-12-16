@@ -15,7 +15,7 @@ from pathlib import Path
 import aiohttp
 
 from .. import config
-from ..utils.downloads import DownloadResponse
+from ..utils.downloads import DownloadResponse, hudoc_session
 from ..utils.downloads import fetch_response as _fetch_response
 
 logger = logging.getLogger(__name__)
@@ -226,7 +226,7 @@ class AsyncDocumentDownloader:
         sem = asyncio.Semaphore(concurrency)
         results: dict[str, bool] = {}
 
-        async with aiohttp.ClientSession(headers=download_headers()) as session:
+        async with hudoc_session(headers=download_headers()) as session:
 
             async def bounded(iid: str) -> None:
                 async with sem:

@@ -12,7 +12,7 @@ from pathlib import Path
 import aiohttp
 
 from .. import config
-from ..utils.downloads import fetch_response
+from ..utils.downloads import fetch_response, hudoc_session
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +172,7 @@ class AsyncExecDocumentDownloader:
         results: dict[str, bool] = {}
         filenames = filenames or {}
 
-        async with aiohttp.ClientSession(headers=download_headers()) as session:
+        async with hudoc_session(headers=download_headers()) as session:
 
             async def bounded(csid: str) -> None:
                 async with sem:

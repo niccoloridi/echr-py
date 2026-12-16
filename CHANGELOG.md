@@ -5,6 +5,13 @@ semantic versioning during its alpha series.
 
 ## 0.2.7 – 2026-12-16
 
+### Added
+
+- Set `ECHR_PY_BROWSER=auto` to open visible Chromium on the last attempt
+  after a persistent 403 or challenge. The client resumes automatically
+  when HUDOC returns the requested resource. Complete any interactive
+  verification in that window. See [setup](docs/acquisition-performance.md#browser-recovery).
+
 ### Fixed
 
 - Cloudflare challenges now allow 5 and 10 seconds for recovery between

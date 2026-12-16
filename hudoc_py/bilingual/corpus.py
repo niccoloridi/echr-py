@@ -35,6 +35,7 @@ from ..main.downloader import download_headers
 from ..main.dsl import Q
 from ..models.case import Case, CaseCollection
 from ..models.common import Sections
+from ..utils.downloads import hudoc_session
 from ..utils.jsonl import append_jsonl, append_jsonl_many, iter_jsonl, load_processed_ids
 from .reconcile import ExtraSiblingPolicy, ReconcileStats, reconcile
 from .rescue import RescueStats, rescue_french
@@ -579,7 +580,7 @@ async def _hydrate_to_jsonl(
             return case, False
         return case, True
 
-    async with aiohttp.ClientSession(headers=download_headers()) as session:
+    async with hudoc_session(headers=download_headers()) as session:
         results = await asyncio.gather(*(_one(session, c) for c in todo))
     for case, ok in results:
         if not ok:

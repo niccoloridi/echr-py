@@ -1523,8 +1523,6 @@ def cmd_citations_locate(args: argparse.Namespace) -> int:
     import shutil
     from collections import Counter, defaultdict
 
-    import aiohttp
-
     from . import config
     from .citations import (
         discover_citation_mentions,
@@ -1543,6 +1541,7 @@ def cmd_citations_locate(args: argparse.Namespace) -> int:
     from .main.downloader import download_headers, fetch_document_html
     from .models import Case
     from .text import segment_html
+    from .utils.downloads import hudoc_session
 
     cases = [Case.model_validate(row) for row in _read_items(args.input)]
     catalog = (
@@ -1563,7 +1562,7 @@ def cmd_citations_locate(args: argparse.Namespace) -> int:
         missing: list[str] = []
         semaphore = asyncio.Semaphore(config.HUDOC_CONCURRENCY)
 
-        async with aiohttp.ClientSession(headers=download_headers()) as session:
+        async with hudoc_session(headers=download_headers()) as session:
 
             async def one(case: Case) -> None:
                 itemid = case.itemid
@@ -1773,7 +1772,7 @@ def cmd_citations_locate(args: argparse.Namespace) -> int:
             target_manifest: list[dict[str, Any]] = []
             unavailable: list[str] = []
             semaphore = asyncio.Semaphore(config.HUDOC_CONCURRENCY)
-            async with aiohttp.ClientSession(headers=download_headers()) as session:
+            async with hudoc_session(headers=download_headers()) as session:
 
                 async def one(itemid: str) -> None:
                     path = target_dir / f"{itemid}.html"

@@ -61,6 +61,10 @@ optional, evidence-verified labels.
 python -m pip install "echr-py[citations,analysis]"
 ```
 
+If HUDOC repeatedly presents a verification page, [optional browser
+recovery](https://github.com/niccoloridi/echr-py/blob/main/docs/acquisition-performance.md#browser-recovery)
+can open Chromium on the final attempt and resume after verification.
+
 Build a rich case artifact and an offline paragraph-citation viewer:
 
 ```bash

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import aiohttp
-
 from ..models import (
     ExecutionCase,
     ExecutionCaseCollection,
@@ -11,6 +9,7 @@ from ..models import (
     ExecutionDocumentCollection,
 )
 from ..text import html_to_md, html_to_text
+from ..utils.downloads import hudoc_session
 from .client import AsyncHudocExecClient
 from .collections import collection_code
 from .downloader import download_headers, fetch_exec_document_html
@@ -172,7 +171,7 @@ async def fetch_document(
     ``None`` if the body could not be retrieved. The API returns official
     source content for downstream, researcher-defined coding.
     """
-    async with aiohttp.ClientSession(headers=download_headers()) as session:
+    async with hudoc_session(headers=download_headers()) as session:
         html = await fetch_exec_document_html(session, content_store_id)
 
     if html is None:
@@ -195,7 +194,7 @@ async def fetch_text(content_store_id: str, *, format: str = "text") -> str | No
 
     Returns the body converted to plain text (default), Markdown, or raw HTML.
     """
-    async with aiohttp.ClientSession(headers=download_headers()) as session:
+    async with hudoc_session(headers=download_headers()) as session:
         html = await fetch_exec_document_html(session, content_store_id)
     if html is None:
         return None

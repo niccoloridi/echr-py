@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import aiohttp
 
@@ -141,6 +146,12 @@ async def fetch_response(
                     error = "cloudflare_challenge" if challenge else f"http_status_{resp.status}"
                     logger.error("Failed %s %s: %s", label, itemid, error)
                     return replace(outcome, error=error)
+                if (
+                    isinstance(session, _BrowserSession)
+                    and attempt == max_retries - 1
+                    and (challenge or resp.status == 403)
+                ):
+                    session.use_browser = True
                 wait = delay
         except ResponseTooLargeError as exc:
             logger.error("Oversize %s %s: %s", label, itemid, exc)
@@ -159,7 +170,9 @@ async def fetch_response(
     raise ValueError("max_retries must be at least 1")
 
 
-def is_challenge(response: aiohttp.ClientResponse, payload: str | bytes = "") -> bool:
+def is_challenge(
+    response: aiohttp.ClientResponse | _BrowserResponse, payload: str | bytes = ""
+) -> bool:
     """Recognise edge interstitials even when served with a successful status."""
     headers = getattr(response, "headers", {})
     if headers.get("cf-mitigated", "").lower() == "challenge":
@@ -196,9 +209,11 @@ async def search_json(
                 challenge = is_challenge(resp)
                 if resp.status == 200 and not challenge:
                     if "html" in (getattr(resp, "content_type", "") or ""):
-                        challenge = is_challenge(
-                            resp, await read_limited(resp, max_bytes=1024 * 1024)
-                        )
+                        # HUDOC can serve genuine JSON as text/html on navigation.
+                        body = await read_limited(resp, max_bytes=config.HUDOC_MAX_HTML_BYTES)
+                        challenge = is_challenge(resp, body)
+                        if not challenge and body.lstrip().startswith(b"{"):
+                            return _search_envelope(body)
                     else:
                         return await resp.json()
                 if challenge:
@@ -212,7 +227,19 @@ async def search_json(
                 if attempt == max_retries or delay is None:
                     raise RuntimeError(
                         f"{service} search failed after {attempt} attempt(s): {failure}"
+                        + (
+                            " (interactive verification: set ECHR_PY_BROWSER=auto with echr-py[scrape] and Playwright Chromium)"
+                            if (challenge or resp.status == 403)
+                            and not isinstance(session, _BrowserSession)
+                            else ""
+                        )
                     )
+                if (
+                    isinstance(session, _BrowserSession)
+                    and attempt == max_retries - 1
+                    and (challenge or resp.status == 403)
+                ):
+                    session.use_browser = True
                 wait = delay
         except (aiohttp.ClientError, TimeoutError) as exc:
             if attempt == max_retries:
@@ -229,3 +256,210 @@ async def search_json(
         )
         await asyncio.sleep(wait)
     raise ValueError("max_retries must be at least 1")
+
+
+def hudoc_session(**kwargs: Any) -> Any:
+    """Use the HTTP client unless the operator explicitly requests a visible browser."""
+    engine = os.environ.get("ECHR_PY_BROWSER", "").strip().lower()
+    if not engine:
+        return aiohttp.ClientSession(**kwargs)
+    if engine not in {"auto", "chromium"}:
+        raise ValueError("ECHR_PY_BROWSER must be auto, chromium or unset")
+    return _BrowserSession(aiohttp.ClientSession(**kwargs) if engine == "auto" else None)
+
+
+def _search_envelope(body: bytes) -> dict[str, Any]:
+    data = json.loads(body)
+    if not isinstance(data, dict) or not ({"resultcount", "results"} & data.keys()):
+        raise RuntimeError("Invalid HUDOC search response")
+    return data
+
+
+@dataclass
+class _BrowserResponse:
+    status: int
+    headers: Any
+    body: bytes
+
+    @property
+    def content_type(self) -> str:
+        return self.headers.get("Content-Type", "").lower()
+
+    async def read(self) -> bytes:
+        return self.body
+
+    async def json(self) -> dict[str, Any]:
+        if "json" not in self.content_type:
+            raise RuntimeError("Expected a JSON response from HUDOC")
+        return _search_envelope(self.body)
+
+
+def _matches_resource(expected: str, actual: str) -> bool:
+    """Ignore parameter order but never accept another query, page, host or document."""
+    first, second = urlsplit(expected), urlsplit(actual)
+    return (
+        first.scheme == second.scheme == "https"
+        and first.netloc == second.netloc
+        and first.path == second.path
+        and sorted(parse_qsl(first.query, keep_blank_values=True))
+        == sorted(parse_qsl(second.query, keep_blank_values=True))
+    )
+
+
+class _BrowserSession:
+    """One visible, ephemeral browser context with serialised native navigations."""
+
+    def __init__(self, http: aiohttp.ClientSession | None):
+        self._http = http
+        self.use_browser = http is None
+        self._lock = asyncio.Lock()
+        self._stack = AsyncExitStack()
+        self._context: Any = None
+        self._closed = False
+
+    async def __aenter__(self) -> _BrowserSession:
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self.close()
+
+    async def close(self) -> None:
+        self._closed = True
+        try:
+            await self._stack.aclose()
+        finally:
+            if self._http is not None:
+                await self._http.close()
+
+    async def _open(self) -> None:
+        try:
+            from playwright.async_api import Error, async_playwright
+        except ImportError as exc:
+            raise RuntimeError(
+                "Install echr-py[scrape] and run python -m playwright install chromium"
+            ) from exc
+        driver = await self._stack.enter_async_context(async_playwright())
+        try:
+            browser = await driver.chromium.launch(headless=False)
+        except Error as exc:
+            self._closed = True
+            raise RuntimeError(
+                "Cannot open visible Chromium. Check your display and run "
+                "python -m playwright install chromium"
+            ) from exc
+        self._stack.push_async_callback(browser.close)
+        self._context = await browser.new_context(accept_downloads=True)
+        self._stack.push_async_callback(self._context.close)
+
+    @asynccontextmanager
+    async def get(
+        self, url: str, *, params: dict[str, Any] | None = None, timeout: Any = None
+    ) -> AsyncIterator[Any]:
+        from multidict import CIMultiDict
+
+        if self._closed:
+            raise RuntimeError("HUDOC browser session closed")
+        if self._http is not None and not self.use_browser:
+            options = {"timeout": timeout} if timeout is not None else {}
+            async with self._http.get(url, params=params, **options) as resp:
+                yield resp
+            return
+        if url.split("?", 1)[0] not in {
+            config.HUDOC_SEARCH_URL,
+            config.HUDOC_HTML_URL,
+            config.HUDOC_DOCX_URL,
+            config.HUDOC_EXEC_SEARCH_URL,
+            config.HUDOC_EXEC_HTML_URL,
+            config.HUDOC_EXEC_DOCX_URL,
+            config.HUDOC_EXEC_PDF_URL,
+        }:
+            raise ValueError("Interactive mode only supports HUDOC endpoints")
+        if params:
+            url += "?" + urlencode(params)
+        async with self._lock:
+            if self._closed:
+                raise RuntimeError("HUDOC browser session closed")
+            if self._context is None:
+                await self._open()
+            page = await self._context.new_page()
+            try:
+                async with asyncio.timeout(180):
+                    response = await self._navigate(page, url)
+            except TimeoutError as exc:
+                self._closed = True
+                raise RuntimeError(
+                    "HUDOC browser verification timed out after 180 seconds"
+                ) from exc
+            finally:
+                if not page.is_closed():
+                    await page.close()
+            response.headers = CIMultiDict(response.headers)
+            yield response
+
+    async def _navigate(self, page: Any, url: str) -> _BrowserResponse:
+        from playwright.async_api import Error as BrowserError
+
+        events: asyncio.Queue[Any] = asyncio.Queue()
+
+        def on_response(response: Any) -> None:
+            if (
+                response.request.is_navigation_request()
+                and response.frame == page.main_frame
+                and _matches_resource(url, response.url)
+            ):
+                events.put_nowait(response)
+
+        page.on("response", on_response)
+        page.on("download", events.put_nowait)
+        page.on("close", lambda *_: events.put_nowait(None))
+        try:
+            await page.goto(url, wait_until="commit", timeout=30000)
+        except BrowserError as exc:
+            # Browsers abort top-level navigations when a download takes over.
+            if not any(
+                word in str(exc)
+                for word in ("Download is starting", "NS_BINDING_ABORTED", "ERR_ABORTED")
+            ):
+                raise RuntimeError("HUDOC browser navigation failed") from exc
+        warned = False
+        while True:
+            event = await events.get()
+            if event is None:
+                self._closed = True
+                raise RuntimeError("HUDOC browser window closed before verification")
+            if not hasattr(event, "request"):
+                if not _matches_resource(url, event.url):
+                    continue
+                path = await event.path()
+                if path.stat().st_size > config.HUDOC_MAX_BINARY_BYTES:
+                    raise RuntimeError("HUDOC browser download exceeds size limit")
+                result = _BrowserResponse(200, {}, path.read_bytes())
+            else:
+                if 300 <= event.status < 400:
+                    continue
+                headers = event.headers
+                if (
+                    event.status == 200
+                    and "attachment" in headers.get("content-disposition", "").lower()
+                ):
+                    continue
+                if event.status not in (200, 403, 503):
+                    return _BrowserResponse(event.status, headers, b"")
+                limit = config.HUDOC_MAX_HTML_BYTES
+                if int(headers.get("content-length", 0)) > limit:
+                    raise RuntimeError("HUDOC browser response exceeds size limit")
+                # A challenge can navigate away before its body is readable.
+                if headers.get("cf-mitigated", "").lower() == "challenge":
+                    result = _BrowserResponse(event.status, headers, b"")
+                else:
+                    body = await event.body()
+                    if len(body) > limit:
+                        raise RuntimeError("HUDOC browser response exceeds size limit")
+                    result = _BrowserResponse(event.status, headers, body)
+            if not is_challenge(result, result.body):
+                return result
+            if not warned:
+                logger.warning(
+                    "Waiting up to 3 minutes for HUDOC. Complete verification if prompted."
+                )
+                warned = True

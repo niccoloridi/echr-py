@@ -70,7 +70,7 @@ For other temporary failures, searches wait 0.5 seconds and then 1 second.
 Downloads wait 1 second and then 2 seconds. A longer `Retry-After` from the
 server takes precedence. If the server requests more than 60 seconds, the
 client ends the request so the run can resume later.
-Each request identifies the installed version of `echr-py`.
+Each HTTP client request identifies the installed version of `echr-py`.
 
 Persistent errors raise an exception on searches and counts. A failed
 document download returns no content. The HUDOC acquisition manifest records
@@ -80,3 +80,32 @@ rejected even if the HTTP status is 200.
 If the challenge persists, pause the run and retry later with fewer workers.
 For [citation location](citation-occurrences.md), cached HTML and a local
 metadata catalogue let you work offline while HUDOC is unavailable.
+
+
+## Browser recovery
+
+On a desktop, install the optional browser dependency in the same Python
+environment as the package. In a POSIX shell, try the following.
+
+```bash
+python -m pip install 'echr-py[scrape]==0.2.7'
+python -m playwright install chromium
+ECHR_PY_BROWSER=auto echr-py search --appno 30210/96 --limit 6
+```
+
+The same environment variable works with the Python API. By default, no
+window opens. With `auto`, normal HTTP retries run first. If the penultimate
+attempt returns a 403 or a recognised challenge and the server permits a
+retry, the last attempt opens a visible Chromium window. Use
+`ECHR_PY_BROWSER=chromium` to start in that window immediately. The browser
+uses its own headers and a temporary profile. Navigations are serialised
+within the session. Separate searches or download batches may open new
+windows. No browser profile or verification cookies are exported.
+
+Allow the page to finish and complete any verification it requests.
+The client waits up to three minutes for a response matching the original
+HUDOC address and query. Closing the window or reaching the time limit stops
+browser recovery. Browser mode needs a graphical desktop. Leave the variable
+unset on unattended workers. [Cloudflare does not support automated browsers
+for production challenges](https://developers.cloudflare.com/cloudflare-challenges/reference/supported-browsers/).
+If the page keeps repeating, stop and resume later or use cached data.

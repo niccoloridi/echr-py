@@ -20,7 +20,7 @@ from typing import Any
 import aiohttp
 
 from .. import config
-from ..utils.downloads import search_json
+from ..utils.downloads import hudoc_session, search_json
 from .dsl import Q, as_query_string
 from .queries import METADATA_SELECT_FIELDS, build_search_query
 
@@ -69,7 +69,7 @@ class AsyncHudocClient:
         self.last_result_count: int | None = None
 
     async def __aenter__(self) -> AsyncHudocClient:
-        self.session = aiohttp.ClientSession(
+        self.session = hudoc_session(
             headers={**SEARCH_HEADERS, "User-Agent": user_agent()}, timeout=self.timeout
         )
         return self
